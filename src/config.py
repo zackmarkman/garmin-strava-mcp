@@ -46,3 +46,16 @@ def host() -> str:
 
 def port() -> int:
     return int(os.environ.get("PORT", "8000"))
+
+
+def oura_client() -> tuple[str, str]:
+    return _require("OURA_CLIENT_ID"), _require("OURA_CLIENT_SECRET")
+
+
+def local_timezone() -> str:
+    """IANA zone used to decide which calendar day "today" is.
+
+    Fly machines run in UTC, so without this a 9 PM New York evening would
+    already be tomorrow. Override with LOCAL_TIMEZONE.
+    """
+    return os.environ.get("LOCAL_TIMEZONE", "America/New_York").strip() or "America/New_York"

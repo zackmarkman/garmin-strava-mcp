@@ -11,10 +11,12 @@ dependencies = [
     "garminconnect>=0.2.20",
     "stravalib>=1.7",
     "uvicorn>=0.30.0",
+    "tzdata>=2026.1",
 ]
 
 [dependency-groups]
 dev = [
+    "pytest>=9.2.0",
     "ruff>=0.6.0",
 ]
 
@@ -24,3 +26,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

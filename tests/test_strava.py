@@ -147,15 +147,19 @@ class ActivitiesTests(unittest.TestCase):
             cache.get_or_fetch("activity_list", "new", {}, lambda: [])
         self.assertNotIn("strava_streams", cache.stats())
 
-    def test_rate_limit_actionable_and_no_retry(self):
-        response = httpx.Response(429, request=httpx.Request("GET", "https://example.com"))
+    def test_rate_limit_actionable_and_long_waits_not_retried(self):
+        response = httpx.Response(
+            429,
+            headers={"Retry-After": "900"},
+            request=httpx.Request("GET", "https://example.com"),
+        )
         with (
             patch.object(client, "_access_token", return_value="test"),
-            patch.object(client._http, "get", return_value=response) as get,
+            patch.object(client._http, "request", return_value=response) as request,
         ):
             with self.assertRaisesRegex(RuntimeError, "rate limit"):
                 client._get("/athlete")
-            get.assert_called_once()
+            request.assert_called_once()
 
     def test_refresh_token_rotation_serialized(self):
         saved = {"expires_at": 0, "access_token": "old"}

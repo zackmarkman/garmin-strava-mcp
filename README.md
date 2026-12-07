@@ -1,11 +1,12 @@
-# Garmin + Strava MCP
+# Garmin + Oura + Strava MCP
 
 A self-hosted [MCP](https://modelcontextprotocol.io) server that exposes your
-Garmin Connect and Strava data to Claude. Ask things like:
+Garmin Connect, Oura and Strava data to Claude, plus combined tools that join
+them by local calendar day. Ask things like:
 
-- "How's my training load this week?"
-- "Compare my sleep the last five nights against my HRV."
-- "Am I recovered enough for a hard run?"
+- "Should I run hard today?" (`recovery_snapshot`: go, modify or easy, with reasons)
+- "Review my week." (`weekly_review`)
+- "Is my VO2 max actually improving?" (`vo2max_progress`)
 
 Single user, self-deployed to [Fly.io](https://fly.io) (free tier is plenty).
 Takes ~15 minutes end-to-end. You run your own instance — your tokens and
@@ -19,12 +20,14 @@ data never touch anyone else's server.
 2. [Clone and install](#2-clone-and-install)
 3. [Generate keys and register a Strava app](#3-generate-keys-and-register-a-strava-app)
 4. [Authorize Strava](#4-authorize-strava)
-5. [Authorize Garmin](#5-authorize-garmin) ← the tricky one
-6. [Smoke test locally](#6-smoke-test-locally)
-7. [Deploy to Fly.io](#7-deploy-to-flyio)
-8. [Connect to Claude](#8-connect-to-claude)
-9. [Maintenance](#maintenance)
-10. [Troubleshooting](#troubleshooting)
+5. [Authorize Garmin](#5-authorize-garmin) (Personal API key, plus a ticket paste)
+6. [Authorize Oura](#6-authorize-oura)
+7. [Smoke test locally](#7-smoke-test-locally)
+8. [Deploy to Fly.io](#8-deploy-to-flyio)
+9. [Connect to Claude](#9-connect-to-claude)
+10. [Which source owns which metric](#which-source-owns-which-metric)
+11. [Maintenance](#maintenance)
+12. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -32,6 +35,7 @@ data never touch anyone else's server.
 
 - macOS or Linux
 - A Garmin Connect account with a synced device
+- An Oura Ring with an **active Oura membership** (the API returns 403 without one)
 - A Strava account
 - A [Fly.io](https://fly.io) account (free; card required for verification)
 - [Claude](https://claude.ai) (any plan that supports custom connectors)
@@ -105,7 +109,35 @@ script prints.
 
 ## 5. Authorize Garmin
 
-Garmin doesn't offer an OAuth app for third-party tools, so we borrow a
+Garmin uses two routes behind one set of `garmin_*` tools:
+
+| Route | Used for |
+|---|---|
+| **Official Personal API** (a key you generate) | daily summary, sleep, HRV, Body Battery, stress, heart rate, VO2 max, activities, activity details, FIT files |
+| **Unofficial session** (ticket paste) | Training Readiness, Training Status, acute/chronic load, load focus, race predictor, recovery time |
+
+If the unofficial session breaks, only its tools fail; everything else keeps working.
+
+### 5a. Personal API key (official)
+
+1. Garmin Connect **web** → Settings → **Personal API** → create a key. Pick a
+   validity: 30, 90, 180 or 365 days (Garmin emails you a week before expiry).
+   The key is shown once.
+2. Store and test it (input is hidden):
+
+    ```bash
+    uv run python scripts/setup_garmin_personal_api.py --days 365
+    ```
+
+   The script swaps the key for a bearer token once to prove it works, then saves
+   the key and its expiry date encrypted. Bearer tokens last 24 hours and are never
+   stored; the server swaps the key at the start of every request.
+3. Optional, once: `uv run python scripts/smoke_garmin_personal.py` prints the
+   response structure (keys only) of every endpoint the server uses.
+
+### 5b. Unofficial session (readiness and load only)
+
+Garmin's Personal API doesn't cover readiness or load, so for those we borrow a
 single-use SSO ticket from a browser session where you're already logged in.
 This is the **highest-friction step** — plan 2–3 minutes for your first try.
 
@@ -151,7 +183,35 @@ See [Troubleshooting → Garmin auth](#garmin-auth).
 
 ---
 
-## 6. Smoke test locally
+## 6. Authorize Oura
+
+Oura API v2 uses OAuth (personal access tokens were retired in December 2025).
+
+1. Register an app at <https://cloud.ouraring.com/oauth/applications>. Give it an
+   accurate name and description of what it does (for example: "Personal MCP
+   server that lets my own Claude assistant read my Oura data"), and add the
+   redirect URI `http://localhost:8722/callback`.
+2. Put the client ID and secret in `.env` as `OURA_CLIENT_ID` and
+   `OURA_CLIENT_SECRET`.
+3. Run:
+
+    ```bash
+    uv run python scripts/setup_oura_auth.py
+    ```
+
+**Policy note.** Oura's API and MCP Agreement restricts using API data with AI
+models outside Oura's own MCP server. This project sends your Oura data to Claude
+by design. Read the agreement and decide for yourself; the app registration should
+describe this use honestly.
+
+Oura refresh tokens are single-use. The server saves each new token pair in the
+same SQLite transaction as the refresh, under a lock, before using it. That is
+also why credentials are pushed to Fly one key at a time instead of uploading the
+whole database (section 8).
+
+---
+
+## 7. Smoke test locally
 
 ```bash
 uv run python -m src.server
@@ -172,7 +232,7 @@ deploy. Ctrl+C the server.
 
 ---
 
-## 7. Deploy to Fly.io
+## 8. Deploy to Fly.io
 
 **Create the app.** Pick a unique name — the default `garmin-strava-mcp` is
 taken by this project.
@@ -199,8 +259,14 @@ fly secrets set \
   SERVER_TOKEN="$(grep ^SERVER_TOKEN .env | cut -d= -f2-)" \
   FERNET_KEY="$(grep ^FERNET_KEY .env | cut -d= -f2-)" \
   STRAVA_CLIENT_ID="$(grep ^STRAVA_CLIENT_ID .env | cut -d= -f2-)" \
-  STRAVA_CLIENT_SECRET="$(grep ^STRAVA_CLIENT_SECRET .env | cut -d= -f2-)"
+  STRAVA_CLIENT_SECRET="$(grep ^STRAVA_CLIENT_SECRET .env | cut -d= -f2-)" \
+  OURA_CLIENT_ID="$(grep ^OURA_CLIENT_ID .env | cut -d= -f2-)" \
+  OURA_CLIENT_SECRET="$(grep ^OURA_CLIENT_SECRET .env | cut -d= -f2-)" \
+  LOCAL_TIMEZONE="America/New_York"
 ```
+
+`LOCAL_TIMEZONE` sets which calendar day "today" is; the server itself runs in UTC.
+Run exactly **one** machine (the deploy workflow checks this).
 
 **Deploy:**
 
@@ -208,13 +274,15 @@ fly secrets set \
 fly deploy
 ```
 
-**Upload your local token DB** (the Fly app has no tokens yet):
+**Push your credentials**, one key at a time (never upload the whole database
+once Oura is connected; see [DEPLOY.md](DEPLOY.md#5-push-credentials-to-the-server)):
 
 ```bash
-fly ssh sftp shell
-# at the prompt:
-put data/mcp.db /data/mcp.db
-# exit the sftp shell with Ctrl+D, then:
+fly machine start
+for key in strava garmin_personal garmin oura; do
+  blob=$(uv run python scripts/token_transfer.py export $key)
+  fly ssh console -C "python scripts/token_transfer.py import $key $blob"
+done
 fly machine restart
 ```
 
@@ -227,43 +295,56 @@ curl https://<your-app-name>.fly.dev/health
 
 ---
 
-## 8. Connect to Claude
+## 9. Connect to Claude
 
 1. Open Claude → **Settings → Connectors → Add custom**.
 2. URL: `https://<your-app-name>.fly.dev/mcp?token=<your SERVER_TOKEN>`
-3. Name: **Garmin-Strava**
+3. Name: **Garmin_MCP** (or anything you like)
 4. Tool permissions → **Always allow**.
 5. Try: *"What did I do on Strava this week?"* or *"How's my recovery?"*
 
 ---
 
+## Which source owns which metric
+
+The server sends this map to Claude in its instructions, so it picks the right
+source without being told.
+
+| Metric | Source |
+|---|---|
+| Sleep duration, stages, score | Oura |
+| Overnight HRV and resting HR trends | Oura. Garmin HRV Status is kept because it feeds Garmin readiness. Never compare raw HRV across devices; compare each with its own baseline. |
+| Training call | Garmin Training Readiness: below 50 means easy running only. Oura overrides it: raised temperature, HRV well below baseline or raised resting HR means easy. |
+| Workout recording, training load, load focus, training effect, VO2 max, race predictor, recovery time, running dynamics | Garmin |
+| History, splits, streams, segments, best efforts, shoe mileage | Strava |
+| Steps, daytime movement, daytime HR, lifestyle tags | Oura |
+| Oura workouts | Ignored unless no Garmin or Strava record exists |
+| Oura VO2 max, cardiovascular age | Cross-checks only |
+
+Readiness rule thresholds live in [src/rules.py](src/rules.py): Oura temperature
++0.5 °C or more, HRV 15% or more below its 28-night mean, or resting HR 5 bpm or
+more above its mean (each needs 14+ nights of baseline). Garmin 50–74 gives
+"modify"; 75+ gives "go" unless Oura readiness is under 70.
+
+---
+
 ## Maintenance
 
-Tokens expire eventually. Symptoms: Claude returns `Garmin session expired`
-or `401 Strava`. Expected lifetimes:
+`get_server_status` lists every credential and warns before each one lapses:
 
-- **Garmin: ~3 months.** Hard expiry on the refresh token, regardless of use.
-  Plan on re-authing about four times a year — this is normal, not a bug.
-- **Strava: rarely if ever.** Tokens auto-refresh indefinitely.
+- **Garmin Personal API key:** the 30–365 days you chose. Warning from 14 days out.
+- **Unofficial Garmin session:** about 90 days, regardless of use. Warning from day 75.
+- **Oura and Strava:** refresh themselves; re-run setup only if access is revoked.
 
-To fix, re-run the relevant bootstrap locally:
-
-```bash
-uv run python scripts/setup_garmin_auth.py   # or setup_strava_auth.py
-```
-
-Then re-upload the DB. Two gotchas: the machine is usually asleep, and sftp
-`put` won't overwrite an existing file — upload to a temp path and swap:
+To renew, re-run the relevant setup script and push just that key:
 
 ```bash
-fly machine start                            # wake it (auto-stops when idle)
-printf 'put data/mcp.db /data/mcp.db.new\n' | fly ssh sftp shell
-fly ssh console -C "mv /data/mcp.db.new /data/mcp.db"
-fly machine restart
+fly machine start
+blob=$(uv run python scripts/token_transfer.py export garmin_personal)
+fly ssh console -C "python scripts/token_transfer.py import garmin_personal $blob"
 ```
 
-Confirm with the `get_server_status` tool in Claude — both connections should
-read `ok`. Full details in [DEPLOY.md](DEPLOY.md).
+The full table is in [DEPLOY.md](DEPLOY.md#renewing-credentials).
 
 ---
 
@@ -283,6 +364,21 @@ read `ok`. Full details in [DEPLOY.md](DEPLOY.md).
   tab where you've first logged in to Garmin, so there's no URL history noise.
 - **Still stuck** — the ticket URL works in Firefox and Safari too; any
   browser where you're logged in to Garmin is fine.
+
+### Garmin Personal API
+
+- **"Personal API key is missing, expired or was rejected"** — create a new key in
+  Garmin Connect web and re-run `setup_garmin_personal_api.py`, then push
+  `garmin_personal`.
+
+### Oura auth
+
+- **403 "membership inactive or scope missing"** — the Oura API needs an active
+  membership. Renew it, or re-run `setup_oura_auth.py` if scopes changed.
+- **"refresh token already used"** — another copy of the token pair refreshed
+  first (for example a local run after pushing to Fly). Re-run
+  `setup_oura_auth.py` and push `oura`.
+- **Sleep missing for today** — Oura syncs sleep only after you open the Oura app.
 
 ### Strava auth
 
@@ -304,34 +400,43 @@ read `ok`. Full details in [DEPLOY.md](DEPLOY.md).
 
 ## What's exposed
 
-**Garmin:** daily summary, sleep, HRV, body battery, VO2 max, training load,
-training readiness, recovery time, stress, recent activities, activity
-details, data freshness.
+**Combined:** `recovery_snapshot` (go/modify/easy with reasons), `weekly_review`,
+`vo2max_progress` (Garmin VO2 max history, zone 4–5 minutes per week, pace at a fixed
+heart rate on easy runs, Oura resting HR), `activity_pairs` (each Garmin activity with
+its Strava copy).
+
+**Garmin:** daily summary, sleep, HRV Status, Body Battery, stress, heart rate,
+VO2 max, activities, activity details, FIT download (Personal API); Training
+Readiness, training load and focus, recovery time, race predictor (unofficial);
+data freshness.
+
+**Oura:** daily summary (readiness with contributors and temperature, sleep,
+activity), sleep detail, HRV/resting HR trend, heart rate over a time range,
+resilience, SpO2, VO2 max, cardiovascular age, tags.
 
 **Strava:** athlete stats, weekly totals, starred segments, activity search,
-activity details, aligned streams, training summaries and activity comparisons.
+activity details (metric splits, recorded laps, best efforts), aligned streams,
+training summaries and activity comparisons.
 
-- Search uses inclusive activity-local dates, defaults to year to date, and supports
-  up to 366 days. Results are paged with `next_offset`; narrow the date range if
-  `complete` is false (retrieval is capped at ten API pages per range).
-- Training summaries share the four-hour summary cache with search. Weekly and
-  monthly periods include empty periods, metric coverage counts, and weighted pace/HR.
-  Filter by sport, distance and average HR for comparable cohorts.
-- Details load on demand and cache for seven days. Choose overview, metric splits,
-  recorded laps or best efforts. Splits and laps retain native distances and units.
-- Streams load only requested channels, cache for one hour, and return at most 1,000
-  original aligned samples per page. Follow `next_offset` with the same filters to
-  retrieve the full activity or a targeted time/distance section. No downsampling.
-- Comparisons accept two to ten IDs and calculate deltas from the first activity.
-  These comparisons do not establish causality or fitness changes.
-- Every tool accepts `refresh=True`. Missing measurements stay null. `sync_latest`
-  clears activity lists and aggregate caches. Expired cache entries are removed on
-  writes. API rate limits return an actionable error without automatic retries.
+Conventions:
 
-Run regression checks with `python -m unittest discover -s tests -v`.
+- Dates are your local calendar day (`LOCAL_TIMEZONE`); sleep belongs to the day you
+  woke up. Garmin `*_TimestampLocal` values are shown as local wall-clock time.
+- Date-based Garmin tools called without a date report `data_date` and `stale`
+  instead of silently returning an older day.
+- Missing measurements stay null, never zero. Ranged tools follow pagination and
+  report `complete`.
+- Every tool accepts `refresh=True`. TTLs live in [src/cache.py](src/cache.py).
+  Anything covering today is either not cached (Oura, combined) or keyed on today's
+  date so it never outlives midnight.
+- Oura, Strava and the Garmin Personal API share one retry helper: 429 and 5xx are
+  retried with backoff and `Retry-After` is honoured; waits over 20 s return an
+  actionable rate-limit error instead.
 
-Every tool accepts `refresh: bool = False` to bypass the local cache. TTLs
-live in [src/cache.py](src/cache.py).
+Run the checks with `uv run ruff check src tests scripts` and `uv run pytest`.
+Tests are offline (fake HTTP responses) and cover the Oura token refresh
+(concurrent and crash cases), Garmin key swap and expiry, the readiness rule,
+date alignment, the stale flag and 429 handling.
 
 ---
 
@@ -339,8 +444,9 @@ live in [src/cache.py](src/cache.py).
 
 - `SERVER_TOKEN` is the only thing gating access to your data — keep the
   Claude connector URL private.
-- OAuth tokens are Fernet-encrypted at rest. Losing `FERNET_KEY` means
-  re-running the setup scripts.
+- OAuth tokens and the Garmin Personal API key are Fernet-encrypted at rest.
+  Losing `FERNET_KEY` means re-running the setup scripts. Bearer tokens are never
+  stored or logged.
 - Designed for **single-user** use. There's no multi-tenant auth.
 - `.env` and `data/` are gitignored. Don't force-add them.
 

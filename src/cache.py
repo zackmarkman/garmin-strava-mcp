@@ -25,6 +25,8 @@ TTL: dict[str, int] = {
     "wellness": 1 * 3600,  # body battery, stress, HRV
     "training": 6 * 3600,  # VO2 max, training load/status
     "athlete_stats": 4 * 3600,
+    "oura": 6 * 3600,  # completed past days only; today is never cached
+    "combined": 1 * 3600,  # joined views; inputs carry their own caching
 }
 
 # Buckets cleared by /sync — activity lists and aggregate stats.
@@ -50,9 +52,17 @@ def get_or_fetch(
     args: dict[str, Any],
     fetch: Callable[[], Any],
     refresh: bool = False,
+    store: bool = True,
 ) -> Any:
+    """Return a cached value or fetch and cache it.
+
+    ``store=False`` bypasses the cache entirely (no read, no write). Callers use
+    it for data that is still changing, such as anything covering today.
+    """
     if bucket not in TTL:
         raise ValueError(f"Unknown cache bucket: {bucket}")
+    if not store:
+        return fetch()
     key = _key(bucket, name, args)
     now = int(time.time())
     if not refresh:

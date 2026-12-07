@@ -27,7 +27,7 @@ def run_sync() -> dict[str, Any]:
         errors["strava"] = str(exc)
 
     try:
-        from .garmin.client import latest_activity as garmin_latest
+        from .garmin.official import latest_activity as garmin_latest
 
         latest["garmin"] = garmin_latest()
     except Exception as exc:  # noqa: BLE001
