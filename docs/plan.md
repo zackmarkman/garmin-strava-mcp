@@ -1,4 +1,61 @@
-# Garmin + Strava MCP Server — Project Plan
+# Garmin + Oura + Strava MCP Server — Project Plan
+
+## Current design (December 2026)
+
+One server, three sources, joined by the user's local calendar day (`LOCAL_TIMEZONE`;
+sleep belongs to the wake day). Sections further down are the original April plan
+and are kept as history; where they disagree, this section wins.
+
+**Devices.** Garmin Fenix 7 Pro for every workout and overnight; Oura Ring 5 worn all
+the time; Strava for history (Garmin syncs to it). Apple Health is not used.
+
+**Source ownership** (also sent to Claude as server instructions):
+
+| Metric | Source |
+|---|---|
+| Sleep duration, stages, score | Oura |
+| Overnight HRV and resting HR trends | Oura; Garmin HRV Status kept because it feeds Garmin readiness; never compare raw HRV across devices |
+| Training call | Garmin Training Readiness (<50 → easy only); Oura overrides to easy on raised temperature, HRV well below baseline or raised resting HR |
+| Workout recording, load, load focus, training effect, VO2 max, race predictor, recovery time, running dynamics | Garmin |
+| History, splits, streams, segments, best efforts, shoe mileage | Strava |
+| Steps, daytime movement, daytime HR, lifestyle tags | Oura |
+| Oura workouts | ignored unless no Garmin/Strava record |
+| Oura VO2 max, cardiovascular age | cross-checks only |
+
+**Garmin: two routes behind one set of `garmin_*` tools.**
+- Official Personal API (`src/garmin/personal.py`, `official.py`). Self-generated key
+  (30/90/180/365 days; Garmin emails a week before expiry) swapped for a 24-hour
+  bearer JWT at `POST personal.connectapi.garmin.com/personalapitoken-service/
+  personal-api/personal-api-key/token` with `Authorization: ApiKey <key>`. No refresh
+  token: swap at the start of every tool call, keep the bearer in memory only. Used for
+  daily summary, sleep, HRV, Body Battery, stress (requested 7 days at a time), heart
+  rate, VO2 max, activities, activity details and FIT downloads. Endpoint paths are
+  from Garmin's reference client (`garmin/connect-personal-api-python`).
+- Unofficial `garminconnect` login (`client.py`), only for Training Readiness,
+  Training Status, acute/chronic load, load focus, race predictor and recovery time.
+  If it breaks, only those tools fail.
+
+**Oura.** API v2 OAuth authorization-code flow (personal access tokens retired
+December 2025). Single-use refresh tokens: refresh under a process lock and a SQLite
+`BEGIN IMMEDIATE` transaction, saving the new pair before it is used. Requires an
+active membership (403 otherwise) and a User-Agent header. 429 carries Retry-After.
+Today's data is never cached; missing sleep means the Oura app hasn't been opened.
+The user is aware that Oura's API and MCP Agreement restricts using API data with AI
+models outside Oura's own MCP server and chose to proceed; the app registration
+describes the use honestly.
+
+**Combined tools.** `recovery_snapshot`, `weekly_review`, `vo2max_progress`,
+`activity_pairs` (Garmin ↔ Strava by Garmin activity ID in Strava's `external_id`,
+else start time ±2 min and similar duration).
+
+**Operations.** Exactly one Fly machine (checked in the deploy workflow).
+Credentials are pushed one key at a time with `scripts/token_transfer.py`; the whole
+database is never re-uploaded once Oura is connected. CI runs ruff and offline pytest
+on every pull request; pushing to `main` deploys. Renewal schedule: see DEPLOY.md.
+
+---
+
+## Original plan (April 2026, kept as history)
 
 ## What This Is
 
@@ -45,7 +102,7 @@ Runs/Rides   → Strava (cloud)
 - **Deployment:** Fly.io (Dockerfile + fly.toml)
 - **Auth:** Single-user token — random 32-byte hex string appended as `?token=...` in the MCP URL
 
-## Critical Caveat: Garmin Auth
+## Critical Caveat: Garmin Auth (superseded — see Current design)
 
 The `garth` library (the standard Garmin auth method) was deprecated on March 28, 2026 after Garmin changed their SSO flow. `python-garminconnect` depends on `garth` and is also broken. The current workaround:
 

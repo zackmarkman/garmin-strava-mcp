@@ -31,10 +31,17 @@ fi
 echo "==> Authorizing Strava (opens browser)"
 uv run python scripts/setup_strava_auth.py
 
-echo "==> Authorizing Garmin (interactive ticket paste)"
+echo "==> Garmin Personal API key (create it in Garmin Connect web → Settings → Personal API)"
+read -rp "Key validity you chose in Garmin (30/90/180/365 days): " garmin_days
+uv run python scripts/setup_garmin_personal_api.py --days "$garmin_days"
+
+echo "==> Garmin unofficial session for readiness/load (interactive ticket paste)"
 uv run python scripts/setup_garmin_auth.py
+
+echo "==> Authorizing Oura (needs OURA_CLIENT_ID/SECRET in .env; opens browser)"
+uv run python scripts/setup_oura_auth.py
 
 echo
 echo "Local setup complete. Test the server with:"
 echo "  uv run python -m src.server"
-echo "Then deploy to Fly.io by following DEPLOY.md."
+echo "Then deploy to Fly.io by following DEPLOY.md (push credentials one key at a time)."

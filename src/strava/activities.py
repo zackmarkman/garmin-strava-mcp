@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from .. import cache
+from .. import cache, localtime
 from . import client
 
 FIELDS = {
@@ -27,6 +27,7 @@ FIELDS = {
     "device_watts": "device_watts",
     "trainer": "trainer",
     "manual": "manual",
+    "external_id": "external_id",
 }
 STREAMS = {
     "time",
@@ -42,7 +43,7 @@ STREAMS = {
 
 
 def window(start_date: str | None, end_date: str | None) -> tuple[date, date]:
-    today = date.today()
+    today = localtime.today()
     start = date.fromisoformat(start_date) if start_date else today.replace(month=1, day=1)
     end = date.fromisoformat(end_date) if end_date else today
     if end < start or (end - start).days > 365:
@@ -66,6 +67,7 @@ def history(
     start, end = window(start_date, end_date)
 
     def fetch() -> dict:
+        # Pad by two days: the API filters on UTC epoch, we filter on the local date.
         after = datetime.combine(start - timedelta(days=2), datetime.min.time(), UTC)
         before = datetime.combine(end + timedelta(days=2), datetime.max.time(), UTC)
         rows: dict[int, dict] = {}
@@ -102,7 +104,11 @@ def history(
         }
 
     return cache.get_or_fetch(
-        "activity_list", "strava_history_v1", {"start": str(start), "end": str(end)}, fetch, refresh
+        "activity_list",
+        "strava_history_v2",
+        {"start": str(start), "end": str(end)},
+        fetch,
+        refresh,
     )
 
 

@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from .. import config, storage
+from .. import config, http, localtime, storage
 
 API = "https://www.strava.com/api/v3"
 TOKEN_URL = "https://www.strava.com/oauth/token"
@@ -41,8 +41,10 @@ def _save_tokens(tokens: dict[str, Any]) -> None:
 
 def _refresh(tokens: dict[str, Any]) -> dict[str, Any]:
     client_id, client_secret = config.strava_client()
-    resp = httpx.post(
+    resp = http.request(
+        "POST",
         TOKEN_URL,
+        service="Strava",
         data={
             "client_id": client_id,
             "client_secret": client_secret,
@@ -71,18 +73,18 @@ def _access_token() -> str:
 
 
 def _get(path: str, params: dict[str, Any] | None = None) -> Any:
-    resp = _http.get(
+    # Strava's limits are 15-minute and daily windows; the shared helper retries a
+    # 429 only when the wait is short, otherwise raises RateLimited at once.
+    resp = http.request(
+        "GET",
         f"{API}{path}",
+        service="Strava",
+        client=_http,
         params=params,
         headers={"Authorization": f"Bearer {_access_token()}"},
-        timeout=30,
     )
     if resp.status_code == 401:
         raise StravaAuthError("Strava token rejected — re-run setup_strava_auth.py.")
-    if resp.status_code == 429:
-        raise RuntimeError(
-            "Strava API rate limit reached. Retry later; cached results remain available."
-        )
     if resp.status_code == 403:
         raise StravaAuthError(
             "Strava denied access. Check activity visibility and activity:read_all scope."
@@ -98,15 +100,15 @@ def _get(path: str, params: dict[str, Any] | None = None) -> Any:
 
 def _summarize_activity(a: dict[str, Any]) -> dict[str, Any]:
     """Tier 1 compact summary — see docs/plan.md."""
-    moving_s = a.get("moving_time") or 0
-    distance_m = a.get("distance") or 0
-    pace_s_per_km = (moving_s / (distance_m / 1000)) if distance_m else None
+    moving_s = a.get("moving_time")
+    distance_m = a.get("distance")
+    pace_s_per_km = (moving_s / (distance_m / 1000)) if distance_m and moving_s else None
     return {
         "id": a.get("id"),
         "name": a.get("name"),
         "type": a.get("sport_type") or a.get("type"),
         "start": a.get("start_date_local"),
-        "distance_km": round(distance_m / 1000, 2),
+        "distance_km": round(distance_m / 1000, 2) if distance_m is not None else None,
         "moving_time_s": moving_s,
         "avg_pace_s_per_km": round(pace_s_per_km, 1) if pace_s_per_km else None,
         "elevation_gain_m": a.get("total_elevation_gain"),
@@ -141,12 +143,12 @@ def athlete_stats() -> dict[str, Any]:
 
 def weekly_totals(weeks: int = 4, refresh: bool = False) -> list[dict[str, Any]]:
     """Current calendar week and preceding weeks, including empty weeks."""
-    from datetime import date, timedelta
+    from datetime import timedelta
 
     from .activities import training_summary
 
     weeks = max(1, min(weeks, 52))
-    end = date.today()
+    end = localtime.today()
     start = end - timedelta(days=end.weekday() + 7 * (weeks - 1))
     data = training_summary(str(start), str(end), "week", refresh=refresh)
     if not data["complete"]:

@@ -3,13 +3,15 @@ name: Test and deploy to Fly
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: fly-production
+  # Production deploys queue one at a time; pull-request test runs get their own lane.
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.ref) || 'fly-production' }}
   cancel-in-progress: false
 
 jobs:
@@ -23,12 +25,13 @@ jobs:
           version: "0.5.11"
           python-version: "3.12"
       - run: uv sync --frozen
-      - run: uv run ruff check src tests
-      - run: uv run python -m unittest discover -s tests -v
+      - run: uv run ruff check src tests scripts
+      - run: uv run pytest -v
 
   deploy:
     needs: test
-    if: github.ref == 'refs/heads/main'
+    # Pull requests only run tests; only a push to main deploys.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -38,6 +41,16 @@ jobs:
           version: "0.4.71"
       - name: Deploy this GitHub revision
         run: flyctl deploy --remote-only --app garmin-strava-mcp --image-label "git-${{ github.sha }}"
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      - name: Verify exactly one machine
+        # Oura refresh tokens are single-use. A second machine would hold its own copy
+        # of the token pair and one of them would be invalidated on the next refresh.
+        shell: bash
+        run: |
+          count=$(flyctl machines list --app garmin-strava-mcp --json | jq 'length')
+          echo "machines: $count"
+          test "$count" = "1"
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
       - name: Verify public health and MCP authentication
