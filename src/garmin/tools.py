@@ -13,7 +13,31 @@ from typing import Any
 from fastmcp import FastMCP
 
 from .. import cache, localtime
-from . import client, official
+from . import client, official, personal
+
+
+def _via_personal(fn):
+    """Run a Personal-API fetch in one session and tag which route served it.
+
+    If the Personal API is unavailable the session falls back to the unofficial
+    login; if that fails too, say both failed.
+    """
+
+    def run():
+        with personal.session():
+            try:
+                result = fn()
+            except Exception as exc:
+                tag = personal.route()
+                if tag:
+                    raise RuntimeError(
+                        f"{tag['fallback_reason']}; the unofficial fallback also failed: {exc}"
+                    ) from exc
+                raise
+            tag = personal.route()
+            return {**result, **tag} if isinstance(result, dict) and tag else result
+
+    return run
 
 
 def _key_date(date_: str | None) -> str:
@@ -33,7 +57,7 @@ def register(mcp: FastMCP) -> None:
         """
         return cache.get_or_fetch(
             "wellness", "garmin_daily_v2", {"date": _key_date(date)},
-            lambda: official.daily_summary(date), refresh=refresh,
+            _via_personal(lambda: official.daily_summary(date)), refresh=refresh,
         )
 
     @mcp.tool
@@ -45,7 +69,7 @@ def register(mcp: FastMCP) -> None:
         """
         return cache.get_or_fetch(
             "sleep", "garmin_sleep_v2", {"date": _key_date(date)},
-            lambda: official.sleep(date), refresh=refresh,
+            _via_personal(lambda: official.sleep(date)), refresh=refresh,
         )
 
     @mcp.tool
@@ -54,7 +78,7 @@ def register(mcp: FastMCP) -> None:
         (1–28). Missing days are listed, never shown as zero."""
         return cache.get_or_fetch(
             "wellness", "garmin_body_battery_v2", {"days": days, "today": str(localtime.today())},
-            lambda: official.body_battery(days), refresh=refresh,
+            _via_personal(lambda: official.body_battery(days)), refresh=refresh,
         )
 
     @mcp.tool
@@ -65,7 +89,7 @@ def register(mcp: FastMCP) -> None:
         """
         return cache.get_or_fetch(
             "wellness", "garmin_hrv_v2", {"date": _key_date(date)},
-            lambda: official.hrv(date), refresh=refresh,
+            _via_personal(lambda: official.hrv(date)), refresh=refresh,
         )
 
     @mcp.tool
@@ -77,7 +101,7 @@ def register(mcp: FastMCP) -> None:
         return cache.get_or_fetch(
             "wellness", "garmin_stress_v2",
             {"start": start_date, "end": end_date, "today": str(localtime.today())},
-            lambda: official.stress(start_date, end_date), refresh=refresh,
+            _via_personal(lambda: official.stress(start_date, end_date)), refresh=refresh,
         )
 
     @mcp.tool
@@ -86,7 +110,7 @@ def register(mcp: FastMCP) -> None:
         hourly averages. Daytime HR trends are Oura-owned; prefer oura_heart_rate."""
         return cache.get_or_fetch(
             "wellness", "garmin_heart_rate", {"date": localtime.parse_day(date).isoformat()},
-            lambda: official.heart_rate(date), refresh=refresh,
+            _via_personal(lambda: official.heart_rate(date)), refresh=refresh,
         )
 
     @mcp.tool
@@ -96,7 +120,7 @@ def register(mcp: FastMCP) -> None:
         For history use vo2max_progress."""
         return cache.get_or_fetch(
             "training", "garmin_vo2_v2", {"date": _key_date(date)},
-            lambda: official.vo2_max(date), refresh=refresh,
+            _via_personal(lambda: official.vo2_max(date)), refresh=refresh,
         )
 
     @mcp.tool
@@ -114,7 +138,8 @@ def register(mcp: FastMCP) -> None:
             "activity_list", "garmin_recent_v2",
             {"start": start_date, "end": end_date, "offset": offset, "limit": limit,
              "today": str(localtime.today())},
-            lambda: official.activities(start_date, end_date, offset, limit), refresh=refresh,
+            _via_personal(lambda: official.activities(start_date, end_date, offset, limit)),
+            refresh=refresh,
         )
 
     @mcp.tool
@@ -124,7 +149,7 @@ def register(mcp: FastMCP) -> None:
         activity; see activity_pairs)."""
         return cache.get_or_fetch(
             "activity_detail", "garmin_detail_v2", {"id": activity_id},
-            lambda: official.activity_details(activity_id), refresh=refresh,
+            _via_personal(lambda: official.activity_details(activity_id)), refresh=refresh,
         )
 
     @mcp.tool
@@ -135,7 +160,8 @@ def register(mcp: FastMCP) -> None:
         include_data=true also base64 data when under 512 KB."""
         return cache.get_or_fetch(
             "activity_detail", "garmin_fit", {"id": activity_id, "data": include_data},
-            lambda: official.activity_fit(activity_id, include_data), refresh=refresh,
+            _via_personal(lambda: official.activity_fit(activity_id, include_data)),
+            refresh=refresh,
         )
 
     @mcp.tool

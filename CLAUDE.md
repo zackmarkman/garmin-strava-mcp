@@ -53,6 +53,10 @@ uv run ruff check src tests scripts && uv run pytest
   `complete`.
 - Date-based Garmin tools: an explicit date returns that date only; no date walks
   back with `data_date` and `stale` set (never silently).
+- If the Personal API key swap fails (e.g. Garmin's Cloudflare 500 to data-centre IPs,
+  seen since 2026-12-04), `personal.session()` falls back to the unofficial session for
+  the same paths and tags results `garmin_route: "unofficial_fallback"`. One swap
+  attempt, then a 6-hour hold. Never try to get around Cloudflare.
 - Unofficial Garmin failures must only affect its tools and must say
   "Garmin session expired — re-run scripts/setup_garmin_auth.py to reconnect."
 - Oura refresh tokens are single-use: refresh only via `oura.client.access_token`

@@ -77,7 +77,8 @@ def test_one_swap_per_tool_call_and_fresh_swap_next_call(garmin):
 def test_expired_key_fails_before_any_http(garmin):
     save_key(localtime.today() - timedelta(days=1))
     with pytest.raises(personal.GarminKeyError, match="expired"):
-        official.sleep("2026-12-01")
+        with personal.session(allow_fallback=False):
+            official.sleep("2026-12-01")
     assert garmin.requests == []
 
 
@@ -85,7 +86,8 @@ def test_rejected_key_gives_actionable_message(monkeypatch):
     storage.save_tokens(personal.KEY_STORE, {"api_key": "wrong"})
     monkeypatch.setattr(personal, "_http", fakes.client(FakeGarmin()))
     with pytest.raises(personal.GarminKeyError, match="setup_garmin_personal_api"):
-        official.sleep("2026-12-01")
+        with personal.session(allow_fallback=False):
+            official.sleep("2026-12-01")
 
 
 @pytest.mark.parametrize(
@@ -188,3 +190,68 @@ def test_daily_summary_reads_nested_groups(garmin):
     assert result["calories_total"] == 2600 and result["resting_hr"] == 47
     assert result["intensity_minutes_vigorous"] == 41 and result["body_battery_low"] == 18
     assert result["spo2_avg"] is None and result["available"] is True
+
+
+class FakeUnofficial:
+    """Stands in for the garminconnect session: records the paths it is asked for."""
+
+    def __init__(self, payloads):
+        self.payloads = payloads
+        self.paths = []
+
+    def connectapi(self, path, params=None):
+        self.paths.append(path)
+        return next(v for k, v in self.payloads.items() if path.startswith(k))
+
+
+def test_cloudflare_500_falls_back_to_unofficial_and_says_so(monkeypatch):
+    """Dec 2026: Garmin's Cloudflare returns an empty 500 to Fly. Same paths are then
+    served by the unofficial session, tagged, and the Personal API is skipped for a while."""
+    from src.garmin import tools as garmin_tools
+
+    save_key()
+    swaps = []
+
+    def cloudflare(request):
+        swaps.append(request.url.path)
+        return httpx.Response(500, headers={"server": "cloudflare"})
+
+    monkeypatch.setattr(personal, "_http", fakes.client(cloudflare))
+    monkeypatch.setattr("src.http.time.sleep", fakes.no_sleep)
+    fake = FakeUnofficial({"/hrv-service/hrv/": {"hrvSummary": {"status": "BALANCED"}}})
+    monkeypatch.setattr(unofficial, "_call", lambda fn: fn(fake))
+
+    result = garmin_tools._via_personal(lambda: official.hrv("2026-12-01"))()
+    assert result["status"] == "BALANCED"
+    assert result["garmin_route"] == "unofficial_fallback"
+    assert "500" in result["fallback_reason"]
+    assert fake.paths == ["/hrv-service/hrv/2026-12-01"]  # identical path, no mapping
+    assert len(swaps) == 1  # a single attempt: Garmin caps token requests
+
+    garmin_tools._via_personal(lambda: official.hrv("2026-12-02"))()
+    assert len(swaps) == 1  # remembered: no new swap attempt during the hold
+    assert personal.fallback_status()["active"] is True
+
+
+def test_both_routes_failing_reports_both(monkeypatch):
+    from src.garmin import tools as garmin_tools
+
+    monkeypatch.setattr(personal, "_http", fakes.client(lambda r: httpx.Response(500)))
+    monkeypatch.setattr("src.http.time.sleep", fakes.no_sleep)
+    save_key()
+
+    def broken(fn):
+        raise unofficial.GarminAuthError(unofficial._AUTH_MSG)
+
+    monkeypatch.setattr(unofficial, "_call", broken)
+    with pytest.raises(RuntimeError, match="Personal API unavailable.*fallback also failed"):
+        garmin_tools._via_personal(lambda: official.sleep("2026-12-01"))()
+
+
+def test_status_probe_does_not_report_fallback_as_healthy(monkeypatch):
+    from src import server
+
+    monkeypatch.setattr(personal, "_http", fakes.client(lambda r: httpx.Response(500)))
+    monkeypatch.setattr("src.http.time.sleep", fakes.no_sleep)
+    save_key()
+    assert server._check(server._personal_only(official.latest_activity)).startswith("error")

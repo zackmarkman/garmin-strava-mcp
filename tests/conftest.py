@@ -25,3 +25,12 @@ def temp_db(tmp_path, monkeypatch):
     path = tmp_path / "test.db"
     monkeypatch.setenv("DATABASE_PATH", str(path))
     return path
+
+
+@pytest.fixture(autouse=True)
+def reset_garmin_fallback():
+    from src.garmin import personal
+
+    personal._unreachable.update(until=0.0, reason=None)
+    yield
+    personal._unreachable.update(until=0.0, reason=None)

@@ -14,12 +14,20 @@ Apache-2.0) and the Personal API FAQ, December 2026:
 
 We swap the key for a fresh bearer at the start of every tool call and keep the
 bearer only in memory for that call. It is never written to disk or logged.
+
+Fallback (December 2026): Garmin's Cloudflare front door answers token requests
+from Fly's data-centre network with an empty 500, while the same request from a
+home connection succeeds. When the Personal API can't be used, ``session()``
+serves the same paths through the unofficial session instead (connectapi.garmin.com
+exposes identical paths and response shapes, verified live). Results then carry
+``garmin_route: "unofficial_fallback"``. We do not try to get around Cloudflare.
 """
 
 from __future__ import annotations
 
 import contextvars
 import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
@@ -44,6 +52,10 @@ _active: contextvars.ContextVar[_Session | None] = contextvars.ContextVar(
     "garmin_personal_session", default=None
 )
 _http = httpx.Client(timeout=30)
+# After a failed swap, skip the Personal API for this long. Garmin reportedly caps token
+# requests ("limit":100, window unknown), so never hammer the token endpoint.
+FALLBACK_HOLD_S = 6 * 3600
+_unreachable: dict[str, Any] = {"until": 0.0, "reason": None}
 
 
 class GarminKeyError(RuntimeError):
@@ -95,7 +107,9 @@ def key_status() -> dict[str, Any]:
     return out
 
 
-def exchange_key(api_key: str, *, client: httpx.Client | None = None) -> str:
+def exchange_key(
+    api_key: str, *, client: httpx.Client | None = None, max_attempts: int = 4
+) -> str:
     """Swap a Personal API key for a 24-hour bearer JWT."""
     response = http.request(
         "POST",
@@ -103,6 +117,7 @@ def exchange_key(api_key: str, *, client: httpx.Client | None = None) -> str:
         service="Garmin Personal",
         client=client or _http,
         headers={"Accept": "*/*", "Authorization": f"ApiKey {api_key}"},
+        max_attempts=max_attempts,
     )
     if response.status_code in (401, 403):
         raise GarminKeyError(KEY_MSG)
@@ -114,6 +129,9 @@ def exchange_key(api_key: str, *, client: httpx.Client | None = None) -> str:
 
 
 class _Session:
+    route = "personal_api"
+    fallback_reason: str | None = None
+
     def __init__(self, bearer: str, client: httpx.Client):
         self._headers = {"Accept": "application/json", "Authorization": f"Bearer {bearer}"}
         self._client = client
@@ -145,13 +163,28 @@ class _Session:
         return response
 
 
-@contextmanager
-def session(*, client: httpx.Client | None = None) -> Iterator[_Session]:
-    """One bearer per tool call. Nested calls in the same call stack reuse it."""
-    existing = _active.get()
-    if existing is not None:
-        yield existing
-        return
+class _FallbackSession:
+    """Same interface as _Session, served by the unofficial garminconnect login."""
+
+    route = "unofficial_fallback"
+
+    def __init__(self, reason: str):
+        self.fallback_reason = reason
+
+    def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        from . import client as unofficial  # lazy: client imports this module's users
+
+        return unofficial._call(
+            lambda g: g.connectapi(path, params=params) if params else g.connectapi(path)
+        )
+
+    def get_bytes(self, path: str) -> bytes:
+        from . import client as unofficial
+
+        return unofficial._call(lambda g: g.download(path))
+
+
+def _personal_session(http_client: httpx.Client) -> _Session:
     record = key_record()
     if not record:
         raise GarminKeyError(KEY_MSG)
@@ -159,10 +192,51 @@ def session(*, client: httpx.Client | None = None) -> Iterator[_Session]:
         raise GarminKeyError(
             f"Garmin Personal API key expired on {record['expires_on']}. {KEY_MSG}"
         )
-    http_client = client or _http
-    current = _Session(exchange_key(record["api_key"], client=http_client), http_client)
+    return _Session(exchange_key(record["api_key"], client=http_client, max_attempts=1),
+                    http_client)
+
+
+def fallback_status() -> dict[str, Any]:
+    active = _unreachable["until"] > time.time()
+    return {"active": active, "reason": _unreachable["reason"] if active else None}
+
+
+@contextmanager
+def session(
+    *, client: httpx.Client | None = None, allow_fallback: bool = True
+) -> Iterator[_Session | _FallbackSession]:
+    """One bearer per tool call; nested calls in the same call stack reuse it.
+
+    If the Personal API key swap fails for any reason (key missing or expired,
+    Cloudflare 5xx, network), fall back to the unofficial session and remember
+    the failure for 6 hours so later calls don't spend token requests or wait on retries.
+    """
+    existing = _active.get()
+    if existing is not None:
+        yield existing
+        return
+    current: _Session | _FallbackSession
+    if allow_fallback and _unreachable["until"] > time.time():
+        current = _FallbackSession(_unreachable["reason"])
+    else:
+        try:
+            current = _personal_session(client or _http)
+        except Exception as exc:  # noqa: BLE001
+            if not allow_fallback:
+                raise
+            reason = f"Personal API unavailable ({' '.join(str(exc).split())[:160]})"
+            _unreachable.update(until=time.time() + FALLBACK_HOLD_S, reason=reason)
+            current = _FallbackSession(reason)
     token = _active.set(current)
     try:
         yield current
     finally:
         _active.reset(token)
+
+
+def route() -> dict[str, Any]:
+    """Which route served the current call, for tagging tool results."""
+    current = _active.get()
+    if current is None or current.route == "personal_api":
+        return {}
+    return {"garmin_route": current.route, "fallback_reason": current.fallback_reason}

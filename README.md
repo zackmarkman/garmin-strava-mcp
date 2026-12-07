@@ -371,6 +371,14 @@ The full table is in [DEPLOY.md](DEPLOY.md#renewing-credentials).
   Garmin Connect web and re-run `setup_garmin_personal_api.py`, then push
   `garmin_personal`.
 
+- **Personal API works from your laptop but not from Fly (empty HTTP 500 from
+  Cloudflare)** — since December 3–4, 2026 Garmin's token endpoint rejects some
+  data-centre addresses; home connections work, and data calls with a valid token
+  still work from servers. The server then serves the same Garmin tools through the
+  unofficial session automatically: results carry `garmin_route: "unofficial_fallback"`
+  and `get_server_status` shows the fallback as active. It retries the Personal API
+  after 6 hours, once, because Garmin reportedly caps token requests.
+
 ### Oura auth
 
 - **403 "membership inactive or scope missing"** — the Oura API needs an active
