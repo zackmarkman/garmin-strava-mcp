@@ -89,6 +89,17 @@ def _check(fn) -> str:
         return f"error: {exc}"
 
 
+def _personal_only(fn):
+    """Probe the Personal API itself; the status must not report the fallback as ok."""
+    from .garmin import personal
+
+    def run():
+        with personal.session(allow_fallback=False):
+            return fn()
+
+    return run
+
+
 def server_status() -> dict:
     from datetime import date, timedelta
 
@@ -99,7 +110,7 @@ def server_status() -> dict:
     from .strava.client import latest_activity as strava_latest
 
     connections = {
-        "garmin_personal_api": _check(official.latest_activity),
+        "garmin_personal_api": _check(_personal_only(official.latest_activity)),
         "garmin_unofficial": _check(lambda: garmin_unofficial._call(lambda g: g.get_full_name())),
         "oura": _check(lambda: oura_client.get("/v2/usercollection/personal_info")),
         "strava": _check(strava_latest),
@@ -125,6 +136,11 @@ def server_status() -> dict:
     return {
         "connections": connections,
         "garmin_personal_api_key": personal.key_status(),
+        "garmin_personal_api_fallback": {
+            **personal.fallback_status(),
+            "note": "When active, Personal API tools are served by the unofficial session "
+            "and their results carry garmin_route='unofficial_fallback'.",
+        },
         "garmin_session": unofficial,
         "oura_tokens": oura_client.token_status(),
         "local_today": str(localtime.today()),

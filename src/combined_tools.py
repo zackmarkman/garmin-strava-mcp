@@ -7,11 +7,23 @@ from typing import Any
 from fastmcp import FastMCP
 
 from . import cache, combined, localtime
+from .garmin import personal
+
+
+def _with_route(fetch):
+    """One Garmin session for the whole combined call, tagged with its route."""
+
+    def run():
+        # session() never raises when fallback is allowed: it falls back instead.
+        with personal.session():
+            return {**fetch(), **personal.route()}
+
+    return run
 
 
 def _cached(name: str, start, end, args: dict[str, Any], fetch, refresh: bool) -> Any:
     return cache.get_or_fetch(
-        "combined", name, {"start": str(start), "end": str(end), **args}, fetch,
+        "combined", name, {"start": str(start), "end": str(end), **args}, _with_route(fetch),
         refresh=refresh, store=end < localtime.today(),
     )
 
