@@ -99,22 +99,26 @@ def latest(
 
 
 def _shape_daily(day: date, row: dict[str, Any] | None) -> dict[str, Any]:
+    """Personal API daily summaries nest fields by group (verified live, Dec 2026)."""
     row = row or {}
     return {
         "date": day.isoformat(),
-        "steps": pick(row, "totalSteps", "steps"),
-        "step_goal": pick(row, "dailyStepGoal"),
-        "distance_m": pick(row, "totalDistanceMeters"),
-        "calories_total": pick(row, "totalKilocalories"),
-        "calories_active": pick(row, "activeKilocalories"),
-        "intensity_minutes_moderate": pick(row, "moderateIntensityMinutes"),
-        "intensity_minutes_vigorous": pick(row, "vigorousIntensityMinutes"),
-        "active_minutes": _minutes(pick(row, "activeSeconds")),
-        "floors_climbed": pick(row, "floorsAscended"),
-        "resting_hr": pick(row, "restingHeartRate"),
-        "avg_stress": pick(row, "averageStressLevel"),
-        "body_battery_high": pick(row, "bodyBatteryHighestValue"),
-        "body_battery_low": pick(row, "bodyBatteryLowestValue"),
+        "steps": pick(row, "movement.steps.value"),
+        "step_goal": pick(row, "movement.steps.goal"),
+        "distance_m": pick(row, "movement.steps.distanceInMeters"),
+        "floors_climbed": pick(row, "movement.floorsAscended.value"),
+        "calories_total": pick(row, "calories.burnedTotal"),
+        "calories_active": pick(row, "calories.burnedActive"),
+        "intensity_minutes_moderate": pick(row, "intensityMinutes.moderate"),
+        "intensity_minutes_vigorous": pick(row, "intensityMinutes.vigorous"),
+        "resting_hr": pick(row, "heartRate.restingValue"),
+        "min_hr": pick(row, "heartRate.minValue"),
+        "max_hr": pick(row, "heartRate.maxValue"),
+        "avg_stress": pick(row, "stress.avgLevel"),
+        "body_battery_high": pick(row, "bodyBattery.maxValue"),
+        "body_battery_low": pick(row, "bodyBattery.minValue"),
+        "respiration_avg": pick(row, "respiration.avgValue"),
+        "spo2_avg": pick(row, "pulseOx.avgValue"),
     }
 
 

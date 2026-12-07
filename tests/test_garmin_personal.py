@@ -167,3 +167,24 @@ def test_activity_list_pages_until_short_page(garmin):
     assert result["complete"] and result["matching_count"] == 207
     assert result["next_offset"] is None and len(result["activities"]) == 7
     assert result["activities"][0]["distance_m"] is None
+
+
+def test_daily_summary_reads_nested_groups(garmin):
+    """Shape recorded from the live Personal API (values replaced)."""
+    save_key()
+    garmin.routes["/usersummary-service/v2/dailysummaries"] = {"data": [{
+        "calendarDate": "2026-12-05",
+        "movement": {"steps": {"goal": 8000, "value": 12345, "distanceInMeters": 9876.5},
+                     "floorsAscended": {"goal": 10, "value": 7}},
+        "calories": {"burnedResting": 1700, "burnedActive": 900, "burnedTotal": 2600},
+        "heartRate": {"minValue": 44, "maxValue": 171, "restingValue": 47},
+        "intensityMinutes": {"goal": 150, "moderate": 20, "vigorous": 41},
+        "stress": {"avgLevel": 28, "maxLevel": 90},
+        "bodyBattery": {"minValue": 18, "maxValue": 88},
+        "hydration": {},
+    }]}
+    result = official.daily_summary("2026-12-05")
+    assert result["steps"] == 12345 and result["distance_m"] == 9876.5
+    assert result["calories_total"] == 2600 and result["resting_hr"] == 47
+    assert result["intensity_minutes_vigorous"] == 41 and result["body_battery_low"] == 18
+    assert result["spo2_avg"] is None and result["available"] is True
